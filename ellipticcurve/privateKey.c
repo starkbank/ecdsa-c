@@ -121,10 +121,13 @@ int starkecdsa_private_key_from_string_on_curve(const char *hex, int curve, star
     unsigned char secret[STARKECDSA_MAX_SCALAR_BYTES];
     int status;
 
-    if (hex == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (hex == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     if (domain == NULL) {
         return STARKECDSA_ERROR_CURVE;
     }
@@ -145,10 +148,13 @@ int starkecdsa_private_key_from_der(const unsigned char *der, size_t der_len, st
     starkecdsa_public_key *derived = NULL;
     int status;
 
-    if (der == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (der == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     status = starkecdsaDerReadPrivateKey(der, der_len, &domain, secret, storedPoint);
     if (status != STARKECDSA_OK) {
         return status;
@@ -180,10 +186,13 @@ int starkecdsa_private_key_from_pem(const char *pem, starkecdsa_private_key **ou
     size_t derLength = 0;
     int status;
 
-    if (pem == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (pem == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     status = starkecdsaPemRead(pem, PEM_LABEL, &der, &derLength);
     if (status != STARKECDSA_OK) {
         return status;
@@ -196,10 +205,13 @@ int starkecdsa_private_key_from_pem(const char *pem, starkecdsa_private_key **ou
 
 int starkecdsa_private_key_to_string(const starkecdsa_private_key *key, char **out)
 {
-    if (key == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (key == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     return starkecdsaAllocHexFromBytes(key->secret, starkecdsaCurveById(key->curve)->scalarBytes, out);
 }
 
@@ -208,10 +220,17 @@ int starkecdsa_private_key_to_der(const starkecdsa_private_key *key, unsigned ch
     starkecdsa_public_key *publicKey = NULL;
     int status;
 
-    if (key == NULL || out == NULL || out_len == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (out_len == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
+    *out_len = 0;
+    if (key == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     status = starkecdsa_private_key_public_key(key, &publicKey);
     if (status != STARKECDSA_OK) {
         return status;
@@ -227,10 +246,13 @@ int starkecdsa_private_key_to_pem(const starkecdsa_private_key *key, char **out)
     size_t derLength = 0;
     int status;
 
-    if (key == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (key == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     status = starkecdsa_private_key_to_der(key, &der, &derLength);
     if (status != STARKECDSA_OK) {
         return status;
@@ -246,10 +268,13 @@ int starkecdsa_private_key_public_key(const starkecdsa_private_key *key, starkec
     starkecdsa_public_key *result;
     int status;
 
-    if (key == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (key == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     memset(point, 0, sizeof(point));
     status = key->curve == STARKECDSA_CURVE_SECP256K1
         ? secp256k1PublicPoint(key->secret, point)

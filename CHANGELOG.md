@@ -13,6 +13,8 @@ Given a version number MAJOR.MINOR.PATCH, increment:
 
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-09
 ### Added
 - secp384r1 (P-384) curve, signing and verifying with SHA-384 by default
 - prime256v1 (P-256) curve, signing and verifying with SHA-256

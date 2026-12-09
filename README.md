@@ -153,18 +153,24 @@ id.
 
 int main(void)
 {
-    const char *pem =
-        "-----BEGIN EC PRIVATE KEY-----\n"
-        "MHQCAQEEIODvZuS34wFbt0X53+P5EnSj6tMjfVK01dD1dgDH02RzoAcGBSuBBAAK\n"
-        "oUQDQgAE/nvHu/SQQaos9TUljQsUuKI15Zr5SabPrbwtbfT/408rkVVzq8vAisbB\n"
-        "RmpeRREXj5aog/Mq8RrdYy75W9q/Ig==\n"
-        "-----END EC PRIVATE KEY-----\n";
+    /* The contents of your private key file, for example one made with
+     * `openssl ecparam -name secp256k1 -genkey -out privateKey.pem`. */
+    char pem[1024];
+    size_t length;
+    FILE *file = fopen("privateKey.pem", "rb");
     const char *message = "{\"transfer\":{\"amount\":100}}";
 
     starkecdsa_private_key *privateKey = NULL;
     starkecdsa_public_key *publicKey = NULL;
     starkecdsa_signature *signature = NULL;
     char *header = NULL;
+
+    if (file == NULL) {
+        return 1;
+    }
+    length = fread(pem, 1, sizeof(pem) - 1, file);
+    fclose(file);
+    pem[length] = '\0';
 
     if (starkecdsa_private_key_from_pem(pem, &privateKey) != STARKECDSA_OK) {
         return 1;

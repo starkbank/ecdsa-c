@@ -7,10 +7,12 @@
 #   make check-exports  fail if the shared library exports anything else
 #   make install        headers, archive, shared library and pkg-config file
 #
-# SECP256K1_PREFIX points at a libsecp256k1 install; the default covers a
-# Homebrew prefix on either architecture and a plain /usr/local. Windows is
-# not covered by this Makefile: build the sources with the STARKECDSA_BUILD_SHARED
-# define and link bcrypt.lib (see README).
+# SECP256K1_PREFIX points at a libsecp256k1 install and OPENSSL_PREFIX at an
+# OpenSSL 3.0 or later install; the defaults cover a Homebrew prefix on either
+# architecture, MSYS2's UCRT64 prefix, a plain /usr/local and the system /usr.
+# On Windows, `make test` runs under MSYS2 UCRT64 (CI does); the DLL is built
+# from the sources with the STARKECDSA_BUILD_SHARED define, linking
+# libcrypto.lib and bcrypt.lib (see README).
 
 CC ?= cc
 AR ?= ar
@@ -18,8 +20,14 @@ PREFIX ?= /usr/local
 DESTDIR ?=
 
 SECP256K1_PREFIX ?= $(shell \
-	for p in /opt/homebrew/opt/secp256k1 /usr/local/opt/secp256k1 /usr/local /usr; do \
+	for p in /opt/homebrew/opt/secp256k1 /usr/local/opt/secp256k1 /ucrt64 /usr/local /usr; do \
 		if [ -f "$$p/include/secp256k1.h" ]; then echo $$p; break; fi; \
+	done)
+
+OPENSSL_PREFIX ?= $(shell \
+	for p in /opt/homebrew/opt/openssl@3 /usr/local/opt/openssl@3 /opt/homebrew/opt/openssl /usr/local/opt/openssl \
+		/ucrt64 /usr/local /usr; do \
+		if [ -f "$$p/include/openssl/evp.h" ]; then echo $$p; break; fi; \
 	done)
 
 # Mandatory flags stay apart from the user-facing CFLAGS: a command-line
@@ -34,13 +42,20 @@ REQUIRED_CFLAGS = -std=c99 -pedantic -Wall -Wextra -Wshadow -Wconversion -Wstric
           -Wmissing-prototypes -Wpointer-arith -Wwrite-strings -Wcast-qual \
           -fvisibility=hidden -fPIC -MMD -MP
 ALL_CFLAGS = $(REQUIRED_CFLAGS) $(CFLAGS)
-CPPFLAGS += -Iinclude -Iellipticcurve -I$(SECP256K1_PREFIX)/include
-LDFLAGS += -L$(SECP256K1_PREFIX)/lib
-LDLIBS += -lsecp256k1
+# OpenSSL's headers come in as system headers so -Wconversion stays about our
+# code, and only its non-deprecated 3.0 API is visible to it.
+CPPFLAGS += -Iinclude -Iellipticcurve -I$(SECP256K1_PREFIX)/include -isystem $(OPENSSL_PREFIX)/include \
+	-DOPENSSL_API_COMPAT=30000 -DOPENSSL_NO_DEPRECATED
+LDFLAGS += -L$(SECP256K1_PREFIX)/lib -L$(OPENSSL_PREFIX)/lib
+LDLIBS += -lsecp256k1 -lcrypto
+ifeq ($(OS),Windows_NT)
+  LDLIBS += -lbcrypt
+endif
 
 SOURCES = \
 	ellipticcurve/curve.c \
 	ellipticcurve/ecdsa.c \
+	ellipticcurve/nist.c \
 	ellipticcurve/privateKey.c \
 	ellipticcurve/publicKey.c \
 	ellipticcurve/signature.c \
@@ -88,8 +103,34 @@ endif
 exports.txt: include/starkecdsa.h
 	grep -oE 'starkecdsa_[a-z_0-9]+\(' include/starkecdsa.h | sed 's/($$//' | sort -u | sed 's/^/_/' > $@
 
-exports.map: include/starkecdsa.h
-	printf 'STARKECDSA_%s {\n  global: starkecdsa_*;\n  local: *;\n};\n' $(ABI_VERSION) > $@
+# The entry points added with the NIST curves sit in their own version node, so
+# a binary built against them fails at load on an older library instead of at
+# the first call. Every name in the header outside this list stays in
+# STARKECDSA_1; a new release adds its names to a new node, never to an old one.
+NEW_EXPORTS_1_1 = \
+	starkecdsa_curve_name \
+	starkecdsa_private_key_new_on_curve \
+	starkecdsa_private_key_from_string_on_curve \
+	starkecdsa_private_key_curve \
+	starkecdsa_public_key_from_string_on_curve \
+	starkecdsa_public_key_from_compressed_on_curve \
+	starkecdsa_public_key_curve
+
+exports.map: include/starkecdsa.h Makefile
+	{ \
+		echo 'STARKECDSA_$(ABI_VERSION) {'; \
+		echo '  global:'; \
+		for name in $$(grep -oE 'starkecdsa_[a-z_0-9]+\(' include/starkecdsa.h | sed 's/($$//' | sort -u); do \
+			case " $(NEW_EXPORTS_1_1) " in *" $$name "*) ;; *) echo "    $$name;" ;; esac; \
+		done; \
+		echo '  local: *;'; \
+		echo '};'; \
+		echo; \
+		echo 'STARKECDSA_$(ABI_VERSION).1 {'; \
+		echo '  global:'; \
+		for name in $(NEW_EXPORTS_1_1); do echo "    $$name;"; done; \
+		echo '} STARKECDSA_$(ABI_VERSION);'; \
+	} > $@
 
 %.o: %.c
 	$(CC) $(ALL_CFLAGS) $(CPPFLAGS) -c $< -o $@
@@ -114,7 +155,7 @@ check-exports: shared
 	@echo "exports: $$($(NM_EXPORTS) | grep -c '^starkecdsa_') symbols, all starkecdsa_*"
 
 libstarkecdsa.pc:
-	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: starkecdsa\nDescription: ECDSA over secp256k1 for the Stark Bank and Stark Infra APIs\nVersion: %s\nRequires.private: libsecp256k1\nLibs: -L$${libdir} -lstarkecdsa\nCflags: -I$${includedir}\n' $(PREFIX) $(VERSION) > $@
+	printf 'prefix=%s\nlibdir=$${prefix}/lib\nincludedir=$${prefix}/include\n\nName: starkecdsa\nDescription: ECDSA over secp256k1, prime256v1 and secp384r1 for the Stark Bank and Stark Infra APIs\nVersion: %s\nRequires.private: libsecp256k1 libcrypto\nLibs: -L$${libdir} -lstarkecdsa\nCflags: -I$${includedir}\n' $(PREFIX) $(VERSION) > $@
 
 install: libstarkecdsa.a shared libstarkecdsa.pc
 	install -d $(DESTDIR)$(PREFIX)/include $(DESTDIR)$(PREFIX)/lib/pkgconfig

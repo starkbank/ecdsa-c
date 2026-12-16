@@ -1,7 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include "internal.h"
-#include "secp256k1.h"
 
 /*
  * r and s are stored exactly as they arrived, never normalized on the way in.
@@ -9,16 +8,17 @@
  * an s in the upper half of the range, and rewriting it to the lower half
  * would still verify but would no longer reproduce the bytes we were handed.
  * Normalization happens transiently inside verify instead.
+ *
+ * A signature does not know its curve, so reading one checks only what no
+ * curve accepts; whether r and s are below the order is decided by verify,
+ * against the key's curve.
  */
 
 int starkecdsa_signature_to_der(const starkecdsa_signature *signature, int with_recovery_id,
                                 unsigned char **out, size_t *out_len)
 {
-    const secp256k1_context *ctx = (const secp256k1_context *)starkecdsaContext();
-    secp256k1_ecdsa_signature parsed;
-    unsigned char compact[64];
-    unsigned char encoded[80];
-    size_t encodedLength = sizeof(encoded);
+    unsigned char encoded[STARKECDSA_MAX_SIGNATURE_DER_BYTES];
+    size_t encodedLength = 0;
     unsigned char *buffer;
     size_t offset = 0;
 
@@ -26,21 +26,11 @@ int starkecdsa_signature_to_der(const starkecdsa_signature *signature, int with_
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
-    if (ctx == NULL) {
-        return STARKECDSA_ERROR_ENTROPY;
-    }
     if (with_recovery_id && (signature->recoveryId < 0 || signature->recoveryId > 3)) {
         return STARKECDSA_ERROR_RANGE;
     }
 
-    memcpy(compact, signature->r, STARKECDSA_SECRET_BYTES);
-    memcpy(compact + STARKECDSA_SECRET_BYTES, signature->s, STARKECDSA_SECRET_BYTES);
-    if (!secp256k1_ecdsa_signature_parse_compact(ctx, &parsed, compact)) {
-        return STARKECDSA_ERROR_RANGE;
-    }
-    if (!secp256k1_ecdsa_signature_serialize_der(ctx, encoded, &encodedLength, &parsed)) {
-        return STARKECDSA_ERROR_INTERNAL;
-    }
+    starkecdsaDerWriteSignature(signature->r, signature->s, encoded, &encodedLength);
 
     buffer = (unsigned char *)malloc(encodedLength + 1);
     if (buffer == NULL) {
@@ -58,19 +48,16 @@ int starkecdsa_signature_to_der(const starkecdsa_signature *signature, int with_
 int starkecdsa_signature_from_der(const unsigned char *der, size_t der_len, int with_recovery_id,
                                   starkecdsa_signature **out)
 {
-    const secp256k1_context *ctx = (const secp256k1_context *)starkecdsaContext();
-    secp256k1_ecdsa_signature parsed;
-    unsigned char compact[64];
+    unsigned char r[STARKECDSA_MAX_SCALAR_BYTES];
+    unsigned char s[STARKECDSA_MAX_SCALAR_BYTES];
     starkecdsa_signature *signature;
     int recoveryId = -1;
+    int status;
 
     if (der == NULL || out == NULL || der_len == 0) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
-    if (ctx == NULL) {
-        return STARKECDSA_ERROR_ENTROPY;
-    }
 
     if (with_recovery_id) {
         if (der[0] < 27 || der[0] > 30) {
@@ -84,30 +71,17 @@ int starkecdsa_signature_from_der(const unsigned char *der, size_t der_len, int 
         }
     }
 
-    if (!secp256k1_ecdsa_signature_parse_der(ctx, &parsed, der, der_len)) {
-        return STARKECDSA_ERROR_ENCODING;
-    }
-    /* parse_der accepts an out-of-range or negative integer and stores a value
-       that can never verify. Re-serialize and compare, as the Python reference
-       does, so such input is refused instead of silently rewritten. */
-    {
-        unsigned char reencoded[80];
-        size_t reencodedLength = sizeof(reencoded);
-        if (!secp256k1_ecdsa_signature_serialize_der(ctx, reencoded, &reencodedLength, &parsed)
-            || reencodedLength != der_len || memcmp(reencoded, der, der_len) != 0) {
-            return STARKECDSA_ERROR_RANGE;
-        }
-    }
-    if (!secp256k1_ecdsa_signature_serialize_compact(ctx, compact, &parsed)) {
-        return STARKECDSA_ERROR_INTERNAL;
+    status = starkecdsaDerReadSignature(der, der_len, r, s);
+    if (status != STARKECDSA_OK) {
+        return status;
     }
 
     signature = (starkecdsa_signature *)malloc(sizeof(*signature));
     if (signature == NULL) {
         return STARKECDSA_ERROR_MEMORY;
     }
-    memcpy(signature->r, compact, STARKECDSA_SECRET_BYTES);
-    memcpy(signature->s, compact + STARKECDSA_SECRET_BYTES, STARKECDSA_SECRET_BYTES);
+    memcpy(signature->r, r, sizeof(r));
+    memcpy(signature->s, s, sizeof(s));
     signature->recoveryId = recoveryId;
     *out = signature;
     return STARKECDSA_OK;

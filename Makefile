@@ -103,8 +103,34 @@ endif
 exports.txt: include/starkecdsa.h
 	grep -oE 'starkecdsa_[a-z_0-9]+\(' include/starkecdsa.h | sed 's/($$//' | sort -u | sed 's/^/_/' > $@
 
-exports.map: include/starkecdsa.h
-	printf 'STARKECDSA_%s {\n  global: starkecdsa_*;\n  local: *;\n};\n' $(ABI_VERSION) > $@
+# The entry points added with the NIST curves sit in their own version node, so
+# a binary built against them fails at load on an older library instead of at
+# the first call. Every name in the header outside this list stays in
+# STARKECDSA_1; a new release adds its names to a new node, never to an old one.
+NEW_EXPORTS_1_1 = \
+	starkecdsa_curve_name \
+	starkecdsa_private_key_new_on_curve \
+	starkecdsa_private_key_from_string_on_curve \
+	starkecdsa_private_key_curve \
+	starkecdsa_public_key_from_string_on_curve \
+	starkecdsa_public_key_from_compressed_on_curve \
+	starkecdsa_public_key_curve
+
+exports.map: include/starkecdsa.h Makefile
+	{ \
+		echo 'STARKECDSA_$(ABI_VERSION) {'; \
+		echo '  global:'; \
+		for name in $$(grep -oE 'starkecdsa_[a-z_0-9]+\(' include/starkecdsa.h | sed 's/($$//' | sort -u); do \
+			case " $(NEW_EXPORTS_1_1) " in *" $$name "*) ;; *) echo "    $$name;" ;; esac; \
+		done; \
+		echo '  local: *;'; \
+		echo '};'; \
+		echo; \
+		echo 'STARKECDSA_$(ABI_VERSION).1 {'; \
+		echo '  global:'; \
+		for name in $(NEW_EXPORTS_1_1); do echo "    $$name;"; done; \
+		echo '} STARKECDSA_$(ABI_VERSION);'; \
+	} > $@
 
 %.o: %.c
 	$(CC) $(ALL_CFLAGS) $(CPPFLAGS) -c $< -o $@

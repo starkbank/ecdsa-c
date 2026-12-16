@@ -1451,6 +1451,346 @@ cleanup:
     free(secp256k1PublicPem);
 }
 
+/* ------------------------------------------------- strict DER and Wycheproof */
+
+/* Fixed-length hex decoding, so leading zero bytes survive; "-" is the empty string. */
+static unsigned char *decodeHex(const char *hex, size_t *length)
+{
+    unsigned char *bytes;
+    size_t index;
+    unsigned int value;
+
+    if (strcmp(hex, "-") == 0) {
+        hex = "";
+    }
+    *length = strlen(hex) / 2;
+    bytes = (unsigned char *)malloc(*length + 1);
+    if (bytes == NULL) {
+        return NULL;
+    }
+    for (index = 0; index < *length; index++) {
+        if (sscanf(hex + 2 * index, "%2x", &value) != 1) {
+            free(bytes);
+            return NULL;
+        }
+        bytes[index] = (unsigned char)value;
+    }
+    return bytes;
+}
+
+/* Seven space-separated fields, split in place; 0 when the line has fewer. */
+static int splitVector(char *line, char *fields[7])
+{
+    int count = 0;
+
+    while (count < 7) {
+        fields[count++] = line;
+        line = strchr(line, ' ');
+        if (line == NULL) {
+            return count == 7;
+        }
+        *line++ = '\0';
+    }
+    return 1;
+}
+
+/*
+ * What one vector must do. valid verifies. invalid is refused at from_der or at
+ * verify. acceptable is a vector a lenient parser may take: any BER flag must
+ * still be refused, because our reader accepts DER only, and every other flag
+ * may go either way but is counted.
+ */
+static int vectorBehaves(const char *result, const char *flags, int verified)
+{
+    if (strcmp(result, "valid") == 0) {
+        return verified;
+    }
+    if (strcmp(result, "invalid") == 0) {
+        return !verified;
+    }
+    return strstr(flags, "BER") == NULL || !verified;
+}
+
+/* 1 when from_der and verify both accept, 0 when either refuses, -1 when the vector cannot be run. */
+static int verifyVector(char *fields[7], int curve)
+{
+    size_t messageLength = 0;
+    size_t derLength = 0;
+    unsigned char *message = decodeHex(fields[3], &messageLength);
+    unsigned char *der = decodeHex(fields[4], &derLength);
+    starkecdsa_public_key *key = NULL;
+    starkecdsa_signature *signature = NULL;
+    int verified = 0;
+
+    if (message == NULL || der == NULL
+        || starkecdsa_public_key_from_string_on_curve(fields[2], curve, &key) != STARKECDSA_OK) {
+        verified = -1;
+    } else if (starkecdsa_signature_from_der(der, derLength, 0, &signature) == STARKECDSA_OK) {
+        verified = starkecdsa_verify(message, messageLength, signature, key) == STARKECDSA_OK;
+    }
+    starkecdsa_signature_free(signature);
+    starkecdsa_public_key_free(key);
+    free(message);
+    free(der);
+    return verified;
+}
+
+/*
+ * Wycheproof ecdsa_*_test.json at C2SP/wycheproof cb2308fa39a7451e03405ef4796d62dc9924d82d,
+ * converted by tests/tools/wycheproofToText.py. Every vector goes through
+ * starkecdsa_signature_from_der then starkecdsa_verify with the curve's default hash.
+ */
+static void testWycheproofFile(const char *name, int curve)
+{
+    size_t length = 0;
+    unsigned char *text = readFile(name, &length);
+    char *line = (char *)text;
+    char *fields[7];
+    char summary[160];
+    int counts[3] = {0, 0, 0};
+    int mismatches = 0;
+    int unusable = 0;
+    int acceptedAcceptable = 0;
+    int kind;
+    int verified;
+    char *end;
+
+    check(name, text != NULL, "fixture missing");
+    while (text != NULL && *line != '\0') {
+        end = strchr(line, '\n');
+        if (end != NULL) {
+            *end = '\0';
+        }
+        if (!splitVector(line, fields)) {
+            unusable++;
+        } else {
+            kind = strcmp(fields[5], "valid") == 0 ? 0 : strcmp(fields[5], "invalid") == 0 ? 1 : 2;
+            verified = verifyVector(fields, curve);
+            counts[kind]++;
+            if (verified < 0) {
+                unusable++;
+            } else if (!vectorBehaves(fields[5], fields[6], verified)) {
+                mismatches++;
+                printf("       tcId %s (%s, %s) disagrees: verified=%d\n", fields[0], fields[5], fields[6], verified);
+            } else if (kind == 2 && verified) {
+                acceptedAcceptable++;
+            }
+        }
+        if (end == NULL) {
+            break;
+        }
+        line = end + 1;
+    }
+    snprintf(summary, sizeof(summary), "valid=%d invalid=%d acceptable=%d (accepted %d)",
+             counts[0], counts[1], counts[2], acceptedAcceptable);
+    printf("       %s\n", summary);
+    check("every vector parsed and behaved as its result says", mismatches == 0 && unusable == 0, summary);
+    free(text);
+}
+
+static void testWycheproof(void)
+{
+    startGroup("Wycheproof ECDSA vectors");
+    testWycheproofFile("wycheproofSecp256k1.txt", STARKECDSA_CURVE_SECP256K1);
+    testWycheproofFile("wycheproofPrime256v1.txt", STARKECDSA_CURVE_PRIME256V1);
+    testWycheproofFile("wycheproofSecp384r1.txt", STARKECDSA_CURVE_SECP384R1);
+}
+
+static int derRefused(const unsigned char *der, size_t length, int expected)
+{
+    static unsigned char sentinel;
+    starkecdsa_signature *signature = (starkecdsa_signature *)&sentinel;
+    int status = starkecdsa_signature_from_der(der, length, 0, &signature);
+
+    if (status == STARKECDSA_OK) {
+        starkecdsa_signature_free(signature);
+    }
+    return status == expected && signature == NULL;
+}
+
+/* A SEQUENCE of two INTEGERs: r is rLength bytes of 0x01 behind an optional zero byte, s is 1. */
+static size_t integerPairDer(unsigned char *out, size_t rLength, int leadingZero)
+{
+    size_t rWidth = rLength + (leadingZero ? 1 : 0);
+    size_t at = 0;
+
+    out[at++] = 0x30;
+    out[at++] = (unsigned char)(2 + rWidth + 3);
+    out[at++] = 0x02;
+    out[at++] = (unsigned char)rWidth;
+    if (leadingZero) {
+        out[at++] = 0x00;
+    }
+    memset(out + at, 0x01, rLength);
+    at += rLength;
+    out[at++] = 0x02;
+    out[at++] = 0x01;
+    out[at++] = 0x01;
+    return at;
+}
+
+static void testStrictSignatureDer(void)
+{
+    static const unsigned char nonMinimalLength[] = {0x30, 0x81, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01};
+    static const unsigned char nonMinimalZeroLength[] = {0x30, 0x82, 0x00, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01};
+    static const unsigned char indefinite[] = {0x30, 0x80, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00, 0x00};
+    static const unsigned char hugeLengthOfLength[] = {0x30, 0x84, 0xff, 0xff, 0xff, 0xff, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01};
+    static const unsigned char innerLengthOfLength[] = {0x30, 0x0b, 0x02, 0x84, 0xff, 0xff, 0xff, 0xff, 0x01, 0x02, 0x01, 0x01};
+    static const unsigned char wrongOuterTag[] = {0x31, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01};
+    static const unsigned char wrongInnerTag[] = {0x30, 0x06, 0x04, 0x01, 0x01, 0x02, 0x01, 0x01};
+    static const unsigned char wrongSecondTag[] = {0x30, 0x06, 0x02, 0x01, 0x01, 0x03, 0x01, 0x01};
+    static const unsigned char truncatedInteger[] = {0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x02, 0x01};
+    static const unsigned char truncatedSequence[] = {0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01};
+    static const unsigned char outerTooLong[] = {0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01};
+    unsigned char der[STARKECDSA_MAX_SIGNATURE_DER_BYTES];
+    size_t length;
+    starkecdsa_signature *probe = NULL;
+
+    startGroup("Strict signature DER");
+    check("a SEQUENCE length in long form that fits short form is refused",
+          derRefused(nonMinimalLength, sizeof(nonMinimalLength), STARKECDSA_ERROR_ENCODING), NULL);
+    check("a long-form length with a leading zero byte is refused",
+          derRefused(nonMinimalZeroLength, sizeof(nonMinimalZeroLength), STARKECDSA_ERROR_ENCODING), NULL);
+    check("indefinite length (0x80) is refused", derRefused(indefinite, sizeof(indefinite), STARKECDSA_ERROR_ENCODING), NULL);
+    check("a four-byte length of 0xffffffff is refused",
+          derRefused(hugeLengthOfLength, sizeof(hugeLengthOfLength), STARKECDSA_ERROR_ENCODING), NULL);
+    check("the same length inside an INTEGER is refused",
+          derRefused(innerLengthOfLength, sizeof(innerLengthOfLength), STARKECDSA_ERROR_ENCODING), NULL);
+    check("an outer tag other than SEQUENCE is refused",
+          derRefused(wrongOuterTag, sizeof(wrongOuterTag), STARKECDSA_ERROR_ENCODING), NULL);
+    check("an OCTET STRING where r belongs is refused",
+          derRefused(wrongInnerTag, sizeof(wrongInnerTag), STARKECDSA_ERROR_ENCODING), NULL);
+    check("a BIT STRING where s belongs is refused",
+          derRefused(wrongSecondTag, sizeof(wrongSecondTag), STARKECDSA_ERROR_ENCODING), NULL);
+    check("an INTEGER shorter than its length is refused",
+          derRefused(truncatedInteger, sizeof(truncatedInteger), STARKECDSA_ERROR_ENCODING), NULL);
+    check("a SEQUENCE cut short is refused",
+          derRefused(truncatedSequence, sizeof(truncatedSequence), STARKECDSA_ERROR_ENCODING), NULL);
+    check("a SEQUENCE longer than the input is refused",
+          derRefused(outerTooLong, sizeof(outerTooLong), STARKECDSA_ERROR_ENCODING), NULL);
+
+    length = integerPairDer(der, 48, 1);
+    der[5] = 0x81;
+    check("a 49-byte INTEGER of 00 and a high bit is accepted, as P-384 needs",
+          starkecdsa_signature_from_der(der, length, 0, &probe) == STARKECDSA_OK, NULL);
+    starkecdsa_signature_free(probe);
+    length = integerPairDer(der, 49, 0);
+    check("a 49-byte INTEGER without the leading zero is refused", derRefused(der, length, STARKECDSA_ERROR_RANGE), NULL);
+    length = integerPairDer(der, 49, 1);
+    check("a 50-byte INTEGER with a leading zero is refused", derRefused(der, length, STARKECDSA_ERROR_RANGE), NULL);
+}
+
+/* SubjectPublicKeyInfo around a curve OID element and a BIT STRING body, short-form lengths throughout. */
+static size_t buildSpki(unsigned char *out, const unsigned char *curveOid, size_t curveOidLength,
+                        const unsigned char *bits, size_t bitsLength)
+{
+    static const unsigned char idEcPublicKey[] = {0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01};
+    size_t algorithm = sizeof(idEcPublicKey) + curveOidLength;
+    size_t at = 0;
+
+    out[at++] = 0x30;
+    out[at++] = (unsigned char)(2 + algorithm + 2 + bitsLength);
+    out[at++] = 0x30;
+    out[at++] = (unsigned char)algorithm;
+    memcpy(out + at, idEcPublicKey, sizeof(idEcPublicKey));
+    at += sizeof(idEcPublicKey);
+    memcpy(out + at, curveOid, curveOidLength);
+    at += curveOidLength;
+    out[at++] = 0x03;
+    out[at++] = (unsigned char)bitsLength;
+    memcpy(out + at, bits, bitsLength);
+    return at + bitsLength;
+}
+
+static int spkiRefused(const unsigned char *der, size_t length)
+{
+    static unsigned char sentinel;
+    starkecdsa_public_key *key = (starkecdsa_public_key *)&sentinel;
+    int status = starkecdsa_public_key_from_der(der, length, &key);
+
+    if (status == STARKECDSA_OK) {
+        starkecdsa_public_key_free(key);
+    }
+    return status == STARKECDSA_ERROR_ENCODING && key == NULL;
+}
+
+static void testStrictKeyDer(void)
+{
+    static const unsigned char oidP256[] = {0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
+    static const unsigned char oidP384[] = {0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22};
+    static const int curves[2] = {STARKECDSA_CURVE_PRIME256V1, STARKECDSA_CURVE_SECP384R1};
+    const unsigned char *oids[2];
+    const size_t oidLengths[2] = {sizeof(oidP256), sizeof(oidP384)};
+    const size_t scalarBytes[2] = {32, 48};
+    const char *names[2] = {"P-256", "P-384"};
+    unsigned char bits[2 + 96];
+    unsigned char der[128];
+    unsigned char *point;
+    size_t pointLength = 0;
+    size_t length;
+    int other;
+    int index;
+    char label[96];
+    starkecdsa_private_key *secret;
+    starkecdsa_public_key *key;
+    starkecdsa_public_key *loaded;
+    char *hex;
+
+    oids[0] = oidP256;
+    oids[1] = oidP384;
+    startGroup("Strict key DER on the NIST curves");
+    for (index = 0; index < 2; index++) {
+        other = 1 - index;
+        secret = NULL;
+        key = NULL;
+        hex = NULL;
+        if (starkecdsa_private_key_new_on_curve(curves[index], &secret) != STARKECDSA_OK
+            || starkecdsa_private_key_public_key(secret, &key) != STARKECDSA_OK
+            || starkecdsa_public_key_to_string(key, &hex) != STARKECDSA_OK) {
+            check("a key to build the negative cases from", 0, NULL);
+            starkecdsa_private_key_free(secret);
+            starkecdsa_public_key_free(key);
+            continue;
+        }
+        point = decodeHex(hex, &pointLength);
+        bits[0] = 0x00;
+        bits[1] = 0x04;
+        memcpy(bits + 2, point, pointLength);
+        length = buildSpki(der, oids[index], oidLengths[index], bits, 2 + pointLength);
+
+        snprintf(label, sizeof(label), "%s: a hand-built SubjectPublicKeyInfo loads", names[index]);
+        loaded = NULL;
+        check(label, starkecdsa_public_key_from_der(der, length, &loaded) == STARKECDSA_OK
+              && starkecdsa_public_key_curve(loaded) == curves[index], NULL);
+        starkecdsa_public_key_free(loaded);
+
+        /* a compressed point: 0x02 or 0x03, then x only */
+        bits[1] = 0x02;
+        length = buildSpki(der, oids[index], oidLengths[index], bits, 2 + scalarBytes[index]);
+        snprintf(label, sizeof(label), "%s: a compressed point in the BIT STRING is refused", names[index]);
+        check(label, spkiRefused(der, length), NULL);
+
+        bits[0] = 0x01;
+        bits[1] = 0x04;
+        length = buildSpki(der, oids[index], oidLengths[index], bits, 2 + pointLength);
+        snprintf(label, sizeof(label), "%s: unused bits other than zero are refused", names[index]);
+        check(label, spkiRefused(der, length), NULL);
+
+        /* this curve's OID around the other curve's point size */
+        bits[0] = 0x00;
+        memset(bits + 2, 0x11, 2 * scalarBytes[other]);
+        length = buildSpki(der, oids[index], oidLengths[index], bits, 2 + 2 * scalarBytes[other]);
+        snprintf(label, sizeof(label), "%s OID wrapping a %d-byte point is refused", names[index],
+                 (int)(2 * scalarBytes[other]));
+        check(label, spkiRefused(der, length), NULL);
+
+        free(point);
+        starkecdsa_free(hex);
+        starkecdsa_private_key_free(secret);
+        starkecdsa_public_key_free(key);
+    }
+}
+
 static void testLibrary(void)
 {
     startGroup("Library");
@@ -1524,6 +1864,9 @@ int main(void)
     testSignatureCodec();
     testHardening();
     testCurves();
+    testWycheproof();
+    testStrictSignatureDer();
+    testStrictKeyDer();
 
     printf("\n%s\n", "------------------------------------------------------------");
     if (failed == 0) {

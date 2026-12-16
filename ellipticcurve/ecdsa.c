@@ -126,13 +126,16 @@ int starkecdsa_sign(const unsigned char *message, size_t message_len,
     starkecdsa_signature *signature;
     int status;
 
-    if (key == NULL || out == NULL) {
+    if (out == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
+    *out = NULL;
+    if (key == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     if (message == NULL && message_len > 0) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
-    *out = NULL;
 
     signature = (starkecdsa_signature *)malloc(sizeof(*signature));
     if (signature == NULL) {

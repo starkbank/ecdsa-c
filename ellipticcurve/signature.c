@@ -22,10 +22,17 @@ int starkecdsa_signature_to_der(const starkecdsa_signature *signature, int with_
     unsigned char *buffer;
     size_t offset = 0;
 
-    if (signature == NULL || out == NULL || out_len == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (out_len == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
+    *out_len = 0;
+    if (signature == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     if (with_recovery_id && (signature->recoveryId < 0 || signature->recoveryId > 3)) {
         return STARKECDSA_ERROR_RANGE;
     }
@@ -54,10 +61,13 @@ int starkecdsa_signature_from_der(const unsigned char *der, size_t der_len, int 
     int recoveryId = -1;
     int status;
 
-    if (der == NULL || out == NULL || der_len == 0) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (der == NULL || der_len == 0) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
 
     if (with_recovery_id) {
         if (der[0] < 27 || der[0] > 30) {
@@ -93,10 +103,13 @@ int starkecdsa_signature_to_base64(const starkecdsa_signature *signature, int wi
     size_t derLength = 0;
     int status;
 
-    if (signature == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (signature == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     status = starkecdsa_signature_to_der(signature, with_recovery_id, &der, &derLength);
     if (status != STARKECDSA_OK) {
         return status;
@@ -112,10 +125,13 @@ int starkecdsa_signature_from_base64(const char *base64, int with_recovery_id, s
     size_t derLength = 0;
     int status;
 
-    if (base64 == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (base64 == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     status = starkecdsaBytesFromBase64(base64, &der, &derLength);
     if (status != STARKECDSA_OK) {
         return status;

@@ -13,6 +13,8 @@ Given a version number MAJOR.MINOR.PATCH, increment:
 
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-17
 ### Added
 - secp384r1 (P-384) curve, signing and verifying with SHA-384 by default
 - prime256v1 (P-256) curve, signing and verifying with SHA-256
@@ -28,6 +30,9 @@ Given a version number MAJOR.MINOR.PATCH, increment:
 - The signature range check against the key's curve moves from signature_from_der to verify; from_der refuses only zero, negative, zero-padded or wider-than-48-byte integers
 - `starkecdsa_signature_from_der` now refuses r = 0 and s = 0 (STARKECDSA_ERROR_RANGE), which libsecp256k1's parser accepted
 - Every prime256v1 and secp384r1 sign and verify rebuilds the OpenSSL EC_GROUP and re-imports the key. That is fine for SDK use; benchmark multi-threaded verification on OpenSSL 3.0.x before using the library in a server
+### Fixed
+- Every entry point that returns through an out parameter sets it to NULL, and out_len to 0, on every failure, including NULL arguments, as the header promises
+- Decoded private-key PEM bodies are wiped on every base64 error path, and the PEM writer's base64 buffer on allocation failure
 
 ## [0.1.1] - 2026-10-27
 ### Fixed
